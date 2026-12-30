@@ -22,6 +22,9 @@ from .const import (
     CONF_LOG_VERSION_PREFIX,
     CONF_PROXY_TOKEN,
     CONF_REFRESH_TOKEN,
+    CONF_ROOM_CONTROLS,
+    CONF_ROOM_GATEWAY,
+    CONF_ROOM_SCHEDULES,
     DEFAULT_LOG_LEVEL,
     DEFAULT_LOG_VERSION_PREFIX,
     DEFAULT_SCAN_INTERVAL,
@@ -56,7 +59,6 @@ from .services import async_setup_services, async_unload_services
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
-apply_patches()
 
 logging.getLogger("tadoasync").addFilter(TadoRedactionFilter())
 logging.getLogger("tadoasync.tadoasync").addFilter(TadoRedactionFilter())
@@ -142,7 +144,7 @@ async def _async_connect_client(
         entry.data.get(CONF_GENERATION, GEN_CLASSIC),
     )
     if proxy_url:
-        _LOGGER.info("Using Tado API Proxy at %s", proxy_url)
+        _LOGGER.info("Using configured Tado API proxy")
 
     client = TadoHijackClient(
         refresh_token=entry.data[CONF_REFRESH_TOKEN],
@@ -174,10 +176,7 @@ async def _async_connect_client(
 
             if proxy_url and PROXY_DOWN_MARKER in str(e):
                 _LOGGER.error(
-                    "Failed to reach the Tado API proxy at %s. The proxy "
-                    "service appears to be down — verify the container/host "
-                    "running tado-api-proxy. Will retry.",
-                    proxy_url,
+                    "Failed to reach the configured Tado API proxy. Will retry."
                 )
                 raise ConfigEntryNotReady(redact(str(e))) from None
 
@@ -200,6 +199,34 @@ async def _async_connect_client(
     return client
 
 
+def _room_entry_policy(
+    hass: HomeAssistant, entry: TadoConfigEntry
+) -> tuple[int, bool, bool]:
+    """Accept only one still-configured X home and strictly typed grants."""
+    from .const import CONF_GENERATION, GEN_X
+    from .room_gateway import PORTS
+
+    entries = hass.config_entries.async_entries(entry.domain)
+    home = _entry_home_id(entry)
+    controls = entry.data.get(CONF_ROOM_CONTROLS, False)
+    schedules = entry.data.get(CONF_ROOM_SCHEDULES, False)
+    if (
+        len(entries) != 1
+        or entries[0] is not entry
+        or hass.data.get(PORTS)
+        or entry.data.get(CONF_ROOM_GATEWAY) is not True
+        or entry.data.get(CONF_GENERATION) != GEN_X
+        or type(home) is not int
+        or home <= 0
+        or entry.data.get(CONF_API_PROXY_URL)
+        or entry.data.get(CONF_PROXY_TOKEN)
+        or type(controls) is not bool
+        or type(schedules) is not bool
+    ):
+        raise ConfigEntryNotReady("Room mode needs one directly authenticated X home")
+    return home, controls, schedules
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: TadoConfigEntry) -> bool:
     """Set up Tado Hijack from a config entry."""
 
@@ -209,7 +236,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: TadoConfigEntry) -> bool
     _LOGGER.debug("Setting up Tado connection")
 
     from .const import GEN_X
+    from .room_gateway import CHANGED, PORTS, RoomGateway
 
+    if entry.data.get(CONF_ROOM_GATEWAY, False) is not False:
+        initial = _room_entry_policy(hass, entry)
+        client = await _async_connect_client(hass, entry)
+        # This await can rotate credentials. Re-read policy and membership,
+        # not a cached copy of the token or the entire entry.
+        if (_room_entry_policy(hass, entry) != initial
+                or type(client._home_id) is not int or client._home_id != initial[0]):
+            raise ConfigEntryNotReady("Room mode changed during authentication")
+        port = RoomGateway(client, controls=initial[1], schedules=initial[2])
+        hass.data.setdefault(PORTS, {})[entry.entry_id] = port
+        hass.bus.async_fire(CHANGED)
+        return True
+
+    if hass.data.get(PORTS):
+        raise ConfigEntryNotReady("Unload the exclusive room interface first")
+    # Only the regular coordinator needs the upstream process-wide patches.
+    apply_patches()
     scan_interval = entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
     client = await _async_connect_client(hass, entry)
     coordinator = TadoDataUpdateCoordinator(hass, entry, client, scan_interval)
@@ -279,6 +324,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: TadoConfigEntry) -> bool
 
 async def async_unload_entry(hass: HomeAssistant, entry: TadoConfigEntry) -> bool:
     """Unload a config entry."""
+    from .room_gateway import CHANGED, PORTS
+
+    if port := hass.data.get(PORTS, {}).pop(entry.entry_id, None):
+        port.close()
+        hass.bus.async_fire(CHANGED)
+        return True
     entry.runtime_data.shutdown()
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:

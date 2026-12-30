@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.util import dt as dt_util
 
 from ..const import (
+    CONF_AUTOMATIC_HEATING_RECOVERY,
+    GEN_X,
     POWER_OFF,
     TEMP_TOLERANCE,
     ZONE_SAMPLE_MAX_AGE_S,
@@ -36,6 +38,29 @@ class TadoUnifiedZone:
     name: str
     type: str
     raw_zone: Any
+
+
+def recovery_allowed(
+    coordinator: TadoDataUpdateCoordinator, zone_id: int | None
+) -> bool:
+    """Gate only automatic X heating recovery. A missing contact is not closed."""
+    if coordinator.generation != GEN_X:
+        return True
+    if coordinator.config_entry.data.get(CONF_AUTOMATIC_HEATING_RECOVERY, True) is not True:
+        return False
+    if zone_id is None:
+        zones = coordinator.get_active_zones(include_heating=True)
+        return bool(zones) and all(recovery_allowed(coordinator, z) for z in zones)
+    if zone_id not in coordinator.zones_meta:
+        return False
+    window = coordinator.window_controller
+    if window.zone_window_guards_writes(zone_id):
+        return False
+    for entity_id in window.zone_window_contacts(zone_id):
+        state = coordinator.hass.states.get(entity_id)
+        if state is None or state.state not in ("off", "closed"):
+            return False
+    return True
 
 
 def get_zone_type(

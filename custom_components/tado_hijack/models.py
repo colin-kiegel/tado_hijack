@@ -80,6 +80,8 @@ class TadoCommand:
     zone_id: int | None = None
     data: dict[str, Any] | None = None
     rollback_context: Any = None
+    deferred: bool = False
+    expires_utc: float | None = None
 
 
 class TadoEntityDefinition(TypedDict, total=False):

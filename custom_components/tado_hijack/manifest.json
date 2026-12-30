@@ -1,16 +1,11 @@
 {
   "domain": "tado_hijack",
-  "name": "Tado Hijack",
-  "codeowners": [
-    "@banter240"
-  ],
+  "name": "Tado Hijack · Room controls",
+  "codeowners": [],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/banter240/tado_hijack",
+  "documentation": "https://github.com/colin-kiegel/tado_hijack/blob/room-controls/x-exclusive/ROOM-CONTROLS.md",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/banter240/tado_hijack/issues",
-  "requirements": [
-    "tadoasync==0.2.3"
-  ],
-  "version": "5.14.0"
+  "requirements": ["tadoasync==0.2.3"],
+  "version": "5.14.0.post1"
 }

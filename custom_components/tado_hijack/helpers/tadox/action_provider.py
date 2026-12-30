@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ...const import BOOST_MODE_TEMP, POWER_OFF, POWER_ON
+from ...const import POWER_OFF
 from ...models import CommandType, TadoCommand
 from ..action_provider_base import TadoActionProvider
 from ..logging_utils import get_redacted_logger
@@ -45,16 +45,13 @@ class TadoXActionProvider(TadoActionProvider):
 
     async def async_boost_all_zones(self) -> None:
         """Boost all zones (Tado X bulk API)."""
-        zone_ids = self.get_active_zone_ids(include_heating=True)
-        for zone_id in zone_ids:
-            self.coordinator.offline_fallback.remember_manual(
-                zone_id, power=POWER_ON, temperature=BOOST_MODE_TEMP
-            )
+        # A server-owned boost has no trustworthy local end time.
+        for zone_id in self.get_active_zone_ids(include_heating=True):
+            self.coordinator.offline_fallback.discard_pending(zone_id)
+            queue = self.coordinator.recovery_queue
+            for serial in queue.zone_serials(zone_id):
+                queue.pop(serial)
         self._queue_quick_action("boost_all")
-        for zone_id in zone_ids:
-            self.coordinator.recovery_queue.capture_overlay(
-                zone_id, power=POWER_ON, temperature=BOOST_MODE_TEMP
-            )
 
     async def async_turn_off_all_zones(self) -> None:
         """Turn off all zones (Tado X bulk API)."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util
 
 from ..const import (
     BATCH_LINGER_S,
@@ -17,8 +19,9 @@ from ..const import (
     CONF_CALL_JITTER_ENABLED,
     CONF_JITTER_PERCENT,
     DEFAULT_JITTER_PERCENT,
+    GEN_X,
 )
-from ..exceptions import TadoOfflineError
+from ..exceptions import TadoBridgeError, TadoOfflineError
 from ..models import CommandType, TadoCommand
 from .command_merger import (
     CommandMerger,
@@ -28,6 +31,7 @@ from .command_merger import (
 from .executor_unified import TadoUnifiedExecutor
 from .logging_utils import get_redacted_logger
 from .utils import apply_jitter
+from .zone_utils import recovery_allowed
 
 if TYPE_CHECKING:
     from ..coordinator import TadoDataUpdateCoordinator
@@ -60,6 +64,22 @@ def _merge_pending_flow_temp(existing: TadoCommand, incoming: TadoCommand) -> No
     for key, value in incoming_rollback.items():
         rollback.setdefault(key, value)
     incoming.rollback_context = rollback or None
+
+
+def _termination(command: TadoCommand) -> tuple[str | None, Any]:
+    term = (command.data or {}).get("termination") or {}
+    return term.get("typeSkillBasedApp") or term.get("type"), term.get("durationInSeconds")
+
+
+def _live_timer(command: TadoCommand) -> bool:
+    kind, length = _termination(command)
+    if kind != "TIMER":
+        return True
+    when = command.expires_utc
+    if type(length) is not int or length <= 0 or type(when) not in (int, float):
+        return False
+    left = when - dt_util.utcnow().timestamp()
+    return math.isfinite(left) and 1 <= left <= length
 
 
 class TadoApiManager:
@@ -211,8 +231,47 @@ class TadoApiManager:
 
         return set()
 
+    def cancel_window_resume(self, zone_id: int) -> None:
+        """A new window pause supersedes a resume still waiting for delivery."""
+        key = f"zone_{zone_id}"
+        command = self._pending_commands.get(key)
+        if command is None or command.cmd_type != CommandType.RESUME_SCHEDULE:
+            return
+        self._pending_commands.pop(key)
+        if self._action_queue.get(key) is command:
+            self._action_queue.pop(key)
+            if cancel := self._pending_timers.pop(key, None):
+                cancel()
+            self._persist_held()
+        self.coordinator.offline_fallback.discard_pending(zone_id)
+
+    def _may_defer(self, command: TadoCommand) -> bool:
+        if command.cmd_type not in (
+            CommandType.SET_OVERLAY, CommandType.RESUME_SCHEDULE, CommandType.QUICK_ACTION,
+        ):
+            return True
+        if self.coordinator.generation == GEN_X:
+            if command.cmd_type == CommandType.QUICK_ACTION and (command.data or {}).get("action") == "boost_all":
+                return False
+            if command.cmd_type == CommandType.SET_OVERLAY:
+                kind, _ = _termination(command)
+                if kind not in ("MANUAL", "TIMER") or not _live_timer(command):
+                    return False
+        return recovery_allowed(self.coordinator, command.zone_id)
+
     def queue_command(self, key: str, command: TadoCommand) -> None:
         """Add command to debounce queue."""
+        if self.coordinator.generation == GEN_X and command.cmd_type == CommandType.SET_OVERLAY:
+            kind, length = _termination(command)
+            if kind in ("TIMER", "NEXT_TIME_BLOCK") and command.zone_id is not None:
+                self.coordinator.offline_fallback.discard_pending(command.zone_id)
+            if kind == "TIMER":
+                if command.zone_id is None or type(length) is not int or length <= 0:
+                    raise TadoBridgeError("A timer needs a room and positive seconds")
+                if command.expires_utc is None:
+                    command.expires_utc = dt_util.utcnow().timestamp() + length
+                if not _live_timer(command):
+                    raise TadoBridgeError("Timer already expired")
         was_replaced = False
         if cancel_fn := self._pending_timers.pop(key, None):
             cancel_fn()
@@ -231,6 +290,12 @@ class TadoApiManager:
 
                 preserve_rollback_state(existing, command)
 
+        if self._holding() and not self._may_defer(command):
+            self._action_queue.pop(key, None)
+            self._pending_commands.pop(key, None)
+            self._persist_held()
+            raise TadoBridgeError("Offline command not queued: recovery is blocked")
+        command.deferred = self._holding()
         self._action_queue[key] = command
         self._pending_commands[key] = command
         self._persist_held()
@@ -285,7 +350,11 @@ class TadoApiManager:
         """Put these calls back. A newer write for the same key stays."""
         for key, command in batch:
             if self._pending_commands.get(key) is command:
-                self._action_queue[key] = command
+                if self._may_defer(command):
+                    command.deferred = True
+                    self._action_queue[key] = command
+                else:
+                    self._pending_commands.pop(key, None)
         self._persist_held()
         _LOGGER.error(
             "Tado is offline. Holding %d command(s) until it answers.",
@@ -296,6 +365,15 @@ class TadoApiManager:
         """Send the waiting calls once Tado can be called."""
         if self._holding() or not self._action_queue:
             return
+        for key, command in list(self._action_queue.items()):
+            if not self._may_defer(command):
+                self._action_queue.pop(key)
+                self._pending_commands.pop(key, None)
+                if cancel := self._pending_timers.pop(key, None):
+                    cancel()
+            else:
+                command.deferred = True
+        self._persist_held()
         self._rearm_pending_debounce()
 
     def restore_held(self, raw: Any) -> None:
@@ -319,6 +397,8 @@ class TadoApiManager:
                 parsed,
                 zone_id=int(zone) if isinstance(zone, int) else None,
                 data=data if isinstance(data, dict) else None,
+                deferred=True,
+                expires_utc=item.get("expires_utc"),
             )
             self._pending_commands[key] = self._action_queue[key]
         if self._action_queue:
@@ -337,6 +417,7 @@ class TadoApiManager:
                 "cmd_type": cmd.cmd_type.value,
                 "zone_id": cmd.zone_id,
                 "data": cmd.data if isinstance(cmd.data, dict) else None,
+                "expires_utc": cmd.expires_utc,
             }
             for key, cmd in self._action_queue.items()
         ]
@@ -411,6 +492,21 @@ class TadoApiManager:
         # Initial jitter to break temporal correlation with triggers (1.0s base)
         await self._maybe_apply_call_jitter(base_delay=1.0)
 
+        accepted = []
+        for key, command in batch:
+            if self._pending_commands.get(key) is not command:
+                continue
+            if (self.coordinator.generation == GEN_X
+                    and command.cmd_type == CommandType.SET_OVERLAY and not _live_timer(command)):
+                self._finish_batch([(key, command)])
+                continue
+            if command.deferred and not self._may_defer(command):
+                self._finish_batch([(key, command)])
+                continue
+            accepted.append((key, command))
+        if not accepted:
+            return
+        batch = accepted
         commands = [command for _, command in batch]
 
         # Log batch composition
@@ -466,10 +562,24 @@ class TadoApiManager:
                 format_executor_payload(merged),
             )
 
-        # Delegate execution to the Unified Executor
+        if self.coordinator.generation == GEN_X:
+            merged["timer_deadlines"] = {
+                c.zone_id: c.expires_utc for c in commands
+                if c.cmd_type in (CommandType.SET_OVERLAY, CommandType.RESUME_SCHEDULE)
+            }
         await self._executor.execute_batch(merged)
         if self._holding():
-            self.hold_commands(batch)
+            # Delivery may already have happened. Never retry a heating write blindly.
+            retry = []
+            for key, command in batch:
+                if self.coordinator.generation == GEN_X and command.cmd_type in (
+                    CommandType.SET_OVERLAY, CommandType.RESUME_SCHEDULE, CommandType.QUICK_ACTION,
+                ):
+                    self._finish_batch([(key, command)])
+                    _LOGGER.warning("Unconfirmed command for %s needs reconciliation", key)
+                else:
+                    retry.append((key, command))
+            self.hold_commands(retry)
             return
 
         self._finish_batch(batch)

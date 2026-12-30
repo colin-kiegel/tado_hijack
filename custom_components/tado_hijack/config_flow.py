@@ -34,6 +34,7 @@ from yarl import URL
 from .const import (
     CONF_API_PROXY_URL,
     CONF_AUTO_API_QUOTA_PERCENT,
+    CONF_AUTOMATIC_HEATING_RECOVERY,
     CONF_CALL_JITTER_ENABLED,
     CONF_CAPABILITIES_REFRESH_INTERVAL,
     CONF_DEBOUNCE_TIME,
@@ -70,6 +71,9 @@ from .const import (
     CONF_REFRESH_AFTER_RESUME,
     CONF_REFRESH_PLANS_AFTER_RESET,
     CONF_REFRESH_TOKEN,
+    CONF_ROOM_CONTROLS,
+    CONF_ROOM_GATEWAY,
+    CONF_ROOM_SCHEDULES,
     CONF_SIMULATED_DAILY_LIMIT,
     CONF_SLOW_POLL_INTERVAL,
     CONF_SUPPRESS_REDUNDANT_BUTTONS,
@@ -131,9 +135,6 @@ from .const import (
 )
 from .entity import entry_home_label
 from .helpers.logging_utils import get_redacted_logger
-from .lib.patches import apply_patches
-
-apply_patches()
 
 _LOGGER = get_redacted_logger(__name__)
 
@@ -248,6 +249,7 @@ class TadoHijackCommonFlow:
                 CONF_OFFSET_CAL_SEND_COOLDOWN_S,
             ],
             "recovery": [
+                CONF_AUTOMATIC_HEATING_RECOVERY,
                 CONF_RECOVERY_CLOUD_REPLAY,
                 CONF_REFRESH_AFTER_RESUME,
             ],
@@ -575,6 +577,12 @@ class TadoHijackCommonFlow:
                     vol.Schema(
                         {
                             vol.Optional(
+                                CONF_AUTOMATIC_HEATING_RECOVERY,
+                                default=self._get_current_data(
+                                    CONF_AUTOMATIC_HEATING_RECOVERY, True
+                                ),
+                            ): BooleanSelector(),
+                            vol.Optional(
                                 CONF_RECOVERY_CLOUD_REPLAY,
                                 default=self._get_current_data(
                                     CONF_RECOVERY_CLOUD_REPLAY,
@@ -860,6 +868,21 @@ class TadoHijackConfigFlow(
     ) -> ConfigFlowResult:
         """Generation and cloud settings for the home just chosen."""
         if user_input is not None:
+            if user_input.get(CONF_ROOM_GATEWAY) is True:
+                if (self._generation != GEN_X or user_input[CONF_GENERATION] != GEN_X
+                        or not self._chosen_home or not self.refresh_token
+                        or self._async_current_entries()):
+                    return self.async_abort(reason="room_gateway_home")
+                self._data.update({
+                    CONF_ROOM_GATEWAY: True, CONF_ROOM_CONTROLS: False,
+                    CONF_ROOM_SCHEDULES: False, CONF_AUTOMATIC_HEATING_RECOVERY: False,
+                    CONF_RECOVERY_CLOUD_REPLAY: False, CONF_FETCH_EXTENDED_DATA: False,
+                    CONF_FULL_CLOUD_MODE: False, CONF_LINK_LOCAL_DEVICES: False,
+                    CONF_PROXY_LOCAL_ENTITIES: False,
+                })
+                return await self._async_create_home_entry(self._chosen_home)
+            if any(e.data.get(CONF_ROOM_GATEWAY) for e in self._async_current_entries()):
+                return self.async_abort(reason="room_gateway_home")
             self._generation = user_input[CONF_GENERATION]
             self._data[CONF_FULL_CLOUD_MODE] = user_input.get(
                 CONF_FULL_CLOUD_MODE, False
@@ -882,6 +905,8 @@ class TadoHijackConfigFlow(
                             translation_key="generation",
                         )
                     ),
+                    **({vol.Optional(CONF_ROOM_GATEWAY, default=True): BooleanSelector()}
+                       if self._generation == GEN_X and self._chosen_home else {}),
                     vol.Optional(
                         CONF_FULL_CLOUD_MODE, default=False
                     ): BooleanSelector(),
@@ -1125,7 +1150,25 @@ class TadoHijackOptionsFlowHandler(TadoHijackCommonFlow, config_entries.OptionsF
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Start the options wizard."""
+        if self.config_entry.data.get(CONF_ROOM_GATEWAY) is True:
+            return await self.async_step_room_access(user_input)
         return await super().async_step_init(user_input)
+
+    async def async_step_room_access(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Keep permissions independent and off by default. No general write service."""
+        keys = (CONF_ROOM_CONTROLS, CONF_ROOM_SCHEDULES)
+        if user_input is None:
+            return self.async_show_form(
+                step_id="room_access",
+                data_schema=vol.Schema({
+                    vol.Required(key, default=self.config_entry.data.get(key, False)):
+                        BooleanSelector() for key in keys
+                }),
+            )
+        self._data = {key: user_input.get(key) is True for key in keys}
+        return await self._async_finish_flow()
 
     async def _async_finish_flow(self) -> ConfigFlowResult:
         """Update the config entry."""

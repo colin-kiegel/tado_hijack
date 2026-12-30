@@ -107,7 +107,7 @@ from .const import (
     ZONE_TYPE_HOT_WATER,
 )
 from .dummy.dummy_handler import TadoDummyHandler  # [DUMMY_HOOK]
-from .exceptions import TadoOfflineError, TadoRateLimitError
+from .exceptions import TadoBridgeError, TadoOfflineError, TadoRateLimitError
 from .helpers.ac_overlay import pick_cap_value, resolve_ac_attr
 from .helpers.api_manager import TadoApiManager
 from .helpers.auth_manager import AuthManager
@@ -2992,7 +2992,14 @@ class TadoDataUpdateCoordinator(OffsetCalSchedulerMixin, DataUpdateCoordinator[A
     ) -> None:
         """Set a manual overlay with timer/duration support."""
         final_temp = self._resolve_zone_temperature(zone_id, temperature, power)
-        await self.offline_fallback.async_take_manual(zone_id, power, final_temp)
+        # Neither a local setpoint nor a bare off can enforce a finite end.
+        bounded_x_heat = (
+            self.generation == GEN_X
+            and get_zone_type(self.zones_meta.get(zone_id)) == ZONE_TYPE_HEATING
+            and (duration is not None or overlay_mode not in (None, OVERLAY_MANUAL))
+        )
+        if not bounded_x_heat:
+            await self.offline_fallback.async_take_manual(zone_id, power, final_temp)
 
         if additional_setting_fields is None and not self.offline_fallback.active:
             ac_fields = await self._ensure_ac_setting_fields(zone_id, ac_mode, power)
@@ -3209,6 +3216,8 @@ class TadoDataUpdateCoordinator(OffsetCalSchedulerMixin, DataUpdateCoordinator[A
 
     async def async_boost_all_zones(self) -> None:
         """Boost all heating zones (25C)."""
+        if self.generation == GEN_X and self.offline_fallback.active:
+            raise TadoBridgeError("A house boost requires online timer enforcement")
         if self.offline_fallback.active:
             with self.api_manager.collecting():
                 for zone_id in self._bulk_control_zone_ids():

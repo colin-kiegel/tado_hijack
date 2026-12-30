@@ -584,7 +584,8 @@
       "cannot_connect": "Verbindung fehlgeschlagen.",
       "reauth_successful": "Die Re-Authentifizierung war erfolgreich.",
       "reconfigure_successful": "Die Neukonfiguration war erfolgreich.",
-      "reauth_account_mismatch": "Das verwendete Tado-Konto stimmt nicht mit der bestehenden Integration überein."
+      "reauth_account_mismatch": "Das verwendete Tado-Konto stimmt nicht mit der bestehenden Integration überein.",
+      "room_gateway_home": "Der Raumzugriff erfordert genau ein direkt gekoppeltes Tado-X-Zuhause. Weitere Hijack-Einträge sind damit nicht kompatibel."
     },
     "step": {
       "user": {
@@ -612,11 +613,13 @@
         "data": {
           "generation": "Tado Hardware-Generation",
           "full_cloud_mode": "Vollständiger Cloud-Modus",
-          "fetch_extended_data": "Erweiterte Daten laden"
+          "fetch_extended_data": "Erweiterte Daten laden",
+          "room_gateway": "Nur Raumzugriff für externe HA-Steuerung"
         },
         "data_description": {
           "full_cloud_mode": "Klimasteuerung über die Cloud aktivieren.\n\n**Nötig für V2-Bridges (GW)**, weil sie kein HomeKit unterstützen. Für V3 (IB01/GW01) und Tado X aus lassen und stattdessen HomeKit oder Matter nutzen.",
-          "fetch_extended_data": "Lädt zusätzliche Daten während der **ersten Einrichtung**. Kosten: **1 API-Aufruf pro Gerät** (Temperatur-Offset) + **1 API-Aufruf pro Heizzone** (Abwesenheitstemperatur). Danach gelten die eingestellten Intervalle. Aus, um Kontingent zu sparen."
+          "fetch_extended_data": "Lädt zusätzliche Daten während der **ersten Einrichtung**. Kosten: **1 API-Aufruf pro Gerät** (Temperatur-Offset) + **1 API-Aufruf pro Heizzone** (Abwesenheitstemperatur). Danach gelten die eingestellten Intervalle. Aus, um Kontingent zu sparen.",
+          "room_gateway": "Beginnt im Lesemodus. Keine Hijack-Geräte, automatischen Heizbefehle, Dienste oder regelmäßigen Abfragen. Ignoriert die folgenden Cloud-Optionen. Schreibrechte können separat in den Optionen aktiviert werden."
         }
       },
       "reauth_confirm": {
@@ -715,10 +718,12 @@
           "recovery": {
             "name": "Wiederherstellung und Zeitplan",
             "data": {
+              "automatic_heating_recovery": "Automatischer Wiederanlauf der X-Heizung",
               "recovery_cloud_replay": "Cloud-Funktionen bei Wiederkehr nachsenden",
               "refresh_after_resume": "Status nach Zeitplan-Fortsetzung abrufen"
             },
             "data_description": {
+              "automatic_heating_recovery": "Nur Tado X. Ausschalten, wenn eine andere Steuerung den Wiederanlauf übernimmt. Verhindert lokale Ersatz-Sollwerte und das Nachholen zurückgestellter Heizaufträge. Die direkte Bedienung und die Fenstersteuerung bleiben eigenständig.",
               "recovery_cloud_replay": "Kommt ein TRV (HomeKit oder Matter) nach einem Offline-Zustand wieder online, lassen sich Funktionen, die nur die Cloud kann (zum Beispiel Zeitplan fortsetzen), nicht lokal nachholen. Wenn an, gehen diese Befehle zusätzlich an die Tado-Cloud (1 API-Aufruf pro Zone). Aus, um Kontingent zu sparen.",
               "refresh_after_resume": "Nach dem Fortsetzen des Zeitplans bei Klima oder Warmwasser die Zonen einmal lesen, damit die Zieltemperatur da ist. Heizkörper nicht. Mehrere Fortsetzungen kurz nacheinander teilen sich diese Abfrage. Kostet 1 API-Aufruf."
             }
@@ -875,10 +880,12 @@
           "recovery": {
             "name": "Wiederherstellung und Zeitplan",
             "data": {
+              "automatic_heating_recovery": "Automatischer Wiederanlauf der X-Heizung",
               "recovery_cloud_replay": "Cloud-Funktionen bei Wiederkehr nachsenden",
               "refresh_after_resume": "Status nach Zeitplan-Fortsetzung abrufen"
             },
             "data_description": {
+              "automatic_heating_recovery": "Nur Tado X. Ausschalten, wenn eine andere Steuerung den Wiederanlauf übernimmt. Verhindert lokale Ersatz-Sollwerte und das Nachholen zurückgestellter Heizaufträge. Die direkte Bedienung und die Fenstersteuerung bleiben eigenständig.",
               "recovery_cloud_replay": "Kommt ein TRV (HomeKit oder Matter) nach einem Offline-Zustand wieder online, lassen sich Funktionen, die nur die Cloud kann (zum Beispiel Zeitplan fortsetzen), nicht lokal nachholen. Wenn an, gehen diese Befehle zusätzlich an die Tado-Cloud (1 API-Aufruf pro Zone). Aus, um Kontingent zu sparen.",
               "refresh_after_resume": "Nach dem Fortsetzen des Zeitplans bei Klima oder Warmwasser die Zonen einmal lesen, damit die Zieltemperatur da ist. Heizkörper nicht. Mehrere Fortsetzungen kurz nacheinander teilen sich diese Abfrage. Kostet 1 API-Aufruf."
             }
@@ -933,6 +940,14 @@
               "log_version_prefix": "Setzt [vX.Y.Z] vor jede Protokollzeile dieser Integration. Die laufende Version ist dann in jedem Ausschnitt sichtbar."
             }
           }
+        }
+      },
+      "room_access": {
+        "title": "Raumzugriff",
+        "description": "Nur für einen separat geprüften HA-Raumcontroller. Beide Optionen betreffen die echte Heizung. Ein Kalender-Update kann mehrere nicht atomare Tagesänderungen erfordern.",
+        "data": {
+          "room_controls": "Raumtimer, manuelle Sollwerte und Fortsetzen erlauben",
+          "room_schedules": "Änderungen an Home-Zeitplänen erlauben"
         }
       }
     }

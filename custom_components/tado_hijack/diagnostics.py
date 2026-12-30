@@ -15,6 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_ROOM_GATEWAY,
     DIAGNOSTICS_REDACTED_PLACEHOLDER,
     DIAGNOSTICS_TO_REDACT_CONFIG_KEYS,
     DIAGNOSTICS_TO_REDACT_DATA_KEYS,
@@ -257,6 +258,21 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
     """Generate and return diagnostics for a given config entry."""
+    if entry.data.get(CONF_ROOM_GATEWAY, False) is not False:
+        # This mode deliberately has no coordinator. Do not copy config data,
+        # display names, identifiers, schedules or auth material into reports.
+        from .room_gateway import PORTS
+
+        port = hass.data.get(PORTS, {}).get(entry.entry_id)
+        return {
+            "room_gateway": {
+                "registered": port is not None,
+                "available": port is not None and port.available is True,
+                "controls": port is not None and port.controls is True,
+                "schedules": port is not None and port.schedules is True,
+            }
+        }
+
     coordinator: TadoDataUpdateCoordinator | None = getattr(entry, "runtime_data", None)
 
     diag_data: dict[str, Any] = {

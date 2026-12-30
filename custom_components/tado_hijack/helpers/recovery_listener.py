@@ -18,6 +18,7 @@ from ..const import (
 )
 from .local_climate import async_set_off, async_set_temperature
 from .logging_utils import get_redacted_logger
+from .zone_utils import recovery_allowed
 
 if TYPE_CHECKING:
     from ..coordinator import TadoDataUpdateCoordinator
@@ -77,7 +78,7 @@ class LocalRecoveryListener:
         self._hass.async_create_task(self._async_process_batch())
 
     async def _async_process_batch(self) -> None:
-        """Replay queued intents. An expired overlay resumes the schedule instead."""
+        """Replay eligible intents only. Bounded changes require reconciliation."""
         if not self._pending_batch:
             return
 
@@ -95,13 +96,16 @@ class LocalRecoveryListener:
                 _LOGGER.debug("Recovery for serial=%s without queued intent", serial)
                 continue
 
-            if intent.resume_schedule or intent.is_expired():
-                _LOGGER.info(
-                    "Queued intent for serial=%s (zone=%s) %s; resuming schedule",
-                    serial,
-                    intent.zone_id,
-                    "(resume)" if intent.resume_schedule else "expired while offline",
-                )
+            if not recovery_allowed(self._coordinator, intent.zone_id):
+                _LOGGER.info("Recovery suppressed for zone %s", intent.zone_id)
+                continue
+            # A local set_temperature call cannot impose the original device timer.
+            # Do not send an expired resume over a possibly newer manual control.
+            if intent.expires_at is not None:
+                _LOGGER.info("Timed recovery needs reconciliation for zone %s", intent.zone_id)
+                continue
+            if intent.resume_schedule:
+                _LOGGER.info("Queued resume for serial=%s zone=%s", serial, intent.zone_id)
                 resume_zones.setdefault(intent.zone_id, []).append(serial)
                 continue
 
@@ -127,7 +131,7 @@ class LocalRecoveryListener:
                         zone_id,
                         len(members),
                     )
-                    replay_tasks.append(self._coordinator.async_set_zone_auto(zone_id))
+                    replay_tasks.append(self._resume_if_allowed(zone_id))
             else:
                 _LOGGER.debug(
                     "Skipping cloud resend for resume schedule"
@@ -138,12 +142,18 @@ class LocalRecoveryListener:
         if replay_tasks:
             await asyncio.gather(*replay_tasks)
 
+    async def _resume_if_allowed(self, zone_id: int) -> None:
+        if recovery_allowed(self._coordinator, zone_id):
+            await self._coordinator.async_set_zone_auto(zone_id)
+
     def _recovery_cloud_replay_enabled(self) -> bool:
         """Config gate: whether resume schedules are resent via the cloud."""
         return bool(getattr(self._coordinator, "_recovery_cloud_replay", True))
 
     async def _async_replay(self, serial: str, intent: QueuedIntent) -> None:
         """Apply one non-expired overlay to the recovered local climate entity."""
+        if not recovery_allowed(self._coordinator, intent.zone_id):
+            return
         entity_id = self._tracker.get_entity_id(serial)
         if entity_id is None:
             _LOGGER.warning(

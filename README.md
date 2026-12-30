@@ -1,3 +1,10 @@
+> [!IMPORTANT]
+> **Room controls fork · 5.14.0.post1 · 2026-12-30**
+> This branch changes setup, timer delivery, recovery and window handling.
+> Read [the fork notes](ROOM-CONTROLS.md) before installation. The exclusive
+> X mode starts with both write capabilities off and exposes no ordinary
+> climate entities. The release badges and HACS links below refer to upstream.
+
 <div align="center">
 
 # Tado Hijack for Home Assistant 🏴‍☠️

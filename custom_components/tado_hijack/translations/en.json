@@ -584,7 +584,8 @@
       "cannot_connect": "Failed to connect.",
       "reauth_successful": "Re-authentication was successful.",
       "reconfigure_successful": "Re-configuration was successful.",
-      "reauth_account_mismatch": "The Tado account used does not match the existing integration."
+      "reauth_account_mismatch": "The Tado account used does not match the existing integration.",
+      "room_gateway_home": "Room access requires one directly paired X home and no other Hijack entries."
     },
     "step": {
       "user": {
@@ -612,11 +613,13 @@
         "data": {
           "generation": "Tado Hardware Generation",
           "full_cloud_mode": "Full Cloud Mode",
-          "fetch_extended_data": "Fetch Extended Data"
+          "fetch_extended_data": "Fetch Extended Data",
+          "room_gateway": "Exclusive X room interface for an external HA controller"
         },
         "data_description": {
           "full_cloud_mode": "Enable climate entities via cloud polling.\n\n**Required for V2 bridges (GW)** as they have no HomeKit support. For V3 (IB01/GW01) and Tado X, leave disabled to use HomeKit/Matter instead.",
-          "fetch_extended_data": "Fetch extended data during **initial setup**. Costs: **1 API call per device** (temperature offset) + **1 API call per heating zone** (away temperature). After initial poll, data is fetched according to configured intervals. Disable to save quota."
+          "fetch_extended_data": "Fetch extended data during **initial setup**. Costs: **1 API call per device** (temperature offset) + **1 API call per heating zone** (away temperature). After initial poll, data is fetched according to configured intervals. Disable to save quota.",
+          "room_gateway": "Starts read-only. No Hijack entities, services, automatic heating or periodic polls. Overrides the other cloud options. Enable individual write capabilities later under Options."
         }
       },
       "reauth_confirm": {
@@ -715,10 +718,12 @@
           "recovery": {
             "name": "Recovery and resume",
             "data": {
+              "automatic_heating_recovery": "Automatic X heating recovery",
               "recovery_cloud_replay": "Replay Cloud-Only Features on Recovery",
               "refresh_after_resume": "Refresh state after resume schedule"
             },
             "data_description": {
+              "automatic_heating_recovery": "Tado X only. Turn off when another controller owns recovery. Suppresses local fallback targets and automatic replay of held heating commands. Explicit online controls and window handling remain separate.",
               "recovery_cloud_replay": "When an offline TRV (HomeKit or Matter) becomes available again, cloud-only features (e.g. Resume Schedule) cannot be replayed locally. If enabled, these commands are additionally resent to the Tado cloud (1 API call per zone). Disable to save quota.",
               "refresh_after_resume": "After a schedule resume on air conditioning or hot water, read the zones once so the target temperature shows up. Heating zones skip this. Resumes close together share that read. Costs 1 API call."
             }
@@ -875,10 +880,12 @@
           "recovery": {
             "name": "Recovery and resume",
             "data": {
+              "automatic_heating_recovery": "Automatic X heating recovery",
               "recovery_cloud_replay": "Replay Cloud-Only Features on Recovery",
               "refresh_after_resume": "Refresh state after resume schedule"
             },
             "data_description": {
+              "automatic_heating_recovery": "Tado X only. Turn off when another controller owns recovery. Suppresses local fallback targets and automatic replay of held heating commands. Explicit online controls and window handling remain separate.",
               "recovery_cloud_replay": "When an offline TRV (HomeKit or Matter) becomes available again, cloud-only features (e.g. Resume Schedule) cannot be replayed locally. If enabled, these commands are additionally resent to the Tado cloud (1 API call per zone). Disable to save quota.",
               "refresh_after_resume": "After a schedule resume on air conditioning or hot water, read the zones once so the target temperature shows up. Heating zones skip this. Resumes close together share that read. Costs 1 API call."
             }
@@ -933,6 +940,14 @@
               "log_version_prefix": "Prepends [vX.Y.Z] to every log message from this integration. Makes the running version immediately visible in any log snippet."
             }
           }
+        }
+      },
+      "room_access": {
+        "title": "Room access",
+        "description": "Only for an independently reviewed HA controller. Both options affect real heating. Week changes can require several non-atomic day writes.",
+        "data": {
+          "room_controls": "Allow room holds, timers and resume",
+          "room_schedules": "Allow Home schedule day writes"
         }
       }
     }

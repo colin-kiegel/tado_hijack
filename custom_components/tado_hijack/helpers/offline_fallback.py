@@ -37,6 +37,7 @@ from .zone_utils import (
     get_zone_type,
     known_zone_power_temp,
     local_heating_zone,
+    recovery_allowed,
     same_setpoint,
     zone_follows_cloud_schedule,
     zone_id_for_serial,
@@ -118,6 +119,10 @@ class OfflineFallback:
         if self._listening:
             self._coordinator.availability_tracker.unregister_on_state(self._on_climate)
             self._listening = False
+
+    def discard_pending(self, zone_id: int) -> None:
+        """A bare temperature cannot stand in for a time-bounded control."""
+        self._pending.pop(zone_id, None)
 
     def remember_schedule(self, zone_id: int) -> None:
         """Keep a resume until the cloud call lands or calls have to wait."""
@@ -278,7 +283,7 @@ class OfflineFallback:
         _LOGGER.info("Tado cloud is back. Flushing %d offline zone(s)", len(dirty))
         try:
             for zone_id in dirty:
-                if zone_id in held:
+                if zone_id in held or not recovery_allowed(self._coordinator, zone_id):
                     continue
                 if modes.get(zone_id) == _MODE_MANUAL:
                     power, temperature = manuals.get(zone_id, (POWER_ON, None))
@@ -340,6 +345,8 @@ class OfflineFallback:
 
     def _climates_to_paint(self, zone_id: int) -> list[str] | None:
         """Linked heating climates, or None when this zone must not be written."""
+        if not recovery_allowed(self._coordinator, zone_id):
+            return None
         if not local_heating_zone(self._coordinator, zone_id):
             return None
         # Guards-writes, not is-open: an unreachable contact during a window

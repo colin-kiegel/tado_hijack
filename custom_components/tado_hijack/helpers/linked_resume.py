@@ -263,8 +263,9 @@ class LinkedResume:
 
         async def _fire(_now: object) -> None:
             current = self._holds.get(zone_id)
-            if current is not None:
-                current.cancel = None
+            if current is not hold:
+                return
+            current.cancel = None
             await action(zone_id)
 
         hold.cancel = async_call_later(self._coordinator.hass, delay, _fire)

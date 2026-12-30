@@ -15,7 +15,9 @@ See dev/workspace/context/tadoasync_coupling.md for details.
 from __future__ import annotations
 
 import http
+import re
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import ClientResponseError, ClientTimeout
@@ -44,6 +46,19 @@ class _HopsResponseError(ClientResponseError):
         return str(redact(super().__str__()))
 
 
+class RoomHttpError(Exception):
+    """Report only status and a conservative backoff to the room controller."""
+
+    def __init__(self, status: int, headers: Any) -> None:
+        super().__init__("Room request failed")
+        self.status = status
+        retry = headers.get("Retry-After", "")
+        reset = re.search(r"(?:^|;)\s*t=(\d+)", str(headers.get("RateLimit", "")))
+        delays = [int(retry) if str(retry).isdecimal() else 0,
+                  int(reset[1]) if reset else 0]
+        self.wait = max(delays) or 86400
+
+
 class TadoXApi:
     """Helper class to communicate with Hops API using tadoasync session."""
 
@@ -64,6 +79,7 @@ class TadoXApi:
         self._session = tado_client._ensure_session()
         self._home_id = tado_client._home_id
         self.rate_limit_data: dict[str, Any] = {"limit": 0, "remaining": 0}
+        self.room_check: Callable[[str, dict | None], None] | None = None
         _LOGGER.debug(
             "TadoXApi initialized: home_id=%s, session=%s",
             self._home_id,
@@ -76,6 +92,8 @@ class TadoXApi:
         endpoint: str,
         json_data: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
+        *,
+        deadline_utc: float | None = None,
     ) -> Any:
         """Perform an authenticated request to Hops API.
 
@@ -98,9 +116,10 @@ class TadoXApi:
         await self._tado._refresh_auth()
 
         url = f"{HOPS_BASE_URL}/homes/{self._home_id}/{endpoint}"
-        _LOGGER.debug(
-            "TadoX API Request: %s %s (home_id=%s)", method, url, self._home_id
-        )
+        if self.room_check is None:
+            _LOGGER.debug(
+                "TadoX API Request: %s %s (home_id=%s)", method, url, self._home_id
+            )
         headers = {
             "Authorization": f"Bearer {self._tado._access_token}",
             "Content-Type": "application/json",
@@ -112,6 +131,15 @@ class TadoXApi:
         if params:
             hops_params |= params
 
+        if deadline_utc is not None:
+            # Authentication can consume part or all of a room timer.
+            remaining = int(deadline_utc - time.time())
+            if remaining < 1 or json_data is None:
+                raise ValueError("Room timer expired during authentication")
+            term = json_data["termination"]
+            term["durationInSeconds"] = min(remaining, term["durationInSeconds"])
+        if self.room_check is not None:
+            self.room_check(method, json_data)
         try:
             async with self._session.request(
                 method,
@@ -120,7 +148,18 @@ class TadoXApi:
                 json=json_data,
                 params=hops_params,
                 timeout=ClientTimeout(total=10),
+                allow_redirects=False,
             ) as response:
+                if self.room_check is not None:
+                    if not 200 <= response.status < 300:
+                        raise RoomHttpError(response.status, response.headers)
+                    self._capture_rate_limit_headers(response.headers)
+                    if method == "GET":
+                        return await response.json(content_type=None)
+                    # A returned write still needs a separate exact read-back.
+                    return None
+                if 300 <= response.status < 400:
+                    raise RoomHttpError(response.status, response.headers)
                 if response.status == http.HTTPStatus.NO_CONTENT:
                     return {"success": True}
                 if response.status == http.HTTPStatus.NOT_FOUND:
@@ -160,6 +199,8 @@ class TadoXApi:
         except ClientResponseError:
             raise
         except Exception as err:
+            if self.room_check is not None:
+                raise
             _LOGGER.error("Hops API Error on %s: %s", endpoint, err)
             raise
 
@@ -202,6 +243,8 @@ class TadoXApi:
         power: str = "ON",
         termination_type: str = "MANUAL",
         duration_seconds: int | None = None,
+        *,
+        deadline_utc: float | None = None,
     ) -> Any:
         """Set manual temperature control."""
         payload: dict[str, Any] = {
@@ -217,7 +260,8 @@ class TadoXApi:
         if termination_type == "TIMER" and duration_seconds:
             payload["termination"]["durationInSeconds"] = duration_seconds
         return await self._request(
-            "POST", f"rooms/{room_id}/manualControl", json_data=payload
+            "POST", f"rooms/{room_id}/manualControl", json_data=payload,
+            **({"deadline_utc": deadline_utc} if deadline_utc is not None else {}),
         )
 
     async def async_resume_schedule(self, room_id: int) -> Any:

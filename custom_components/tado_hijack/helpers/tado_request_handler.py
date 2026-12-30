@@ -72,7 +72,7 @@ class TadoRequestHandler:
 
         with log_secrets(proxy_token, access_token):
             _LOGGER.debug(
-                "Tado Request: %s %s (Proxy: %s)", method.value, str(url), proxy_url
+                "Tado request %s (proxy enabled: %s)", method.value, bool(proxy_url)
             )
 
             return await self._execute_request(
@@ -146,6 +146,8 @@ class TadoRequestHandler:
                 request_kwargs = self._build_request_kwargs(url, headers, method, data)
 
                 async with session.request(**cast(Any, request_kwargs)) as response:
+                    if 300 <= response.status < 400:
+                        raise TadoConnectionError("Unexpected API redirect")
                     self._log_response(response, url)
 
                     if response.status >= http.HTTPStatus.BAD_REQUEST:
@@ -176,6 +178,7 @@ class TadoRequestHandler:
             "method": method.value,
             "url": str(url),
             "headers": headers,
+            "allow_redirects": False,
         }
         if method != HttpMethod.GET and data is not None:
             request_kwargs["json"] = data
@@ -215,7 +218,11 @@ class TadoRequestHandler:
         with log_secrets(refresh_token):
             try:
                 async with asyncio.timeout(timeout):
-                    async with session.post(TOKEN_URL, data=form) as response:
+                    async with session.post(
+                        TOKEN_URL, data=form, allow_redirects=False
+                    ) as response:
+                        if 300 <= response.status < 400:
+                            raise TadoConnectionError("Unexpected authentication redirect")
                         if response.status >= http.HTTPStatus.BAD_REQUEST:
                             await self._raise_http_error(response, "oauth2/token")
                         payload = await response.json(content_type=None)

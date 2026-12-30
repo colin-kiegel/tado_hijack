@@ -188,6 +188,10 @@ DEFAULT_JITTER_PERCENT: Final = 10.0  # 10% variation (+/- 10%)
 DEFAULT_MIN_AUTO_QUOTA_INTERVAL_S: Final = 20  # Default minimum interval for auto quota
 DEFAULT_QUOTA_SAFETY_RESERVE: Final = 2  # API calls reserved for reset window (12-13h)
 DEFAULT_SIMULATED_DAILY_LIMIT: Final = 0  # Experimental quota mock, 0 = off
+CONF_AUTOMATIC_HEATING_RECOVERY: Final = "automatic_heating_recovery"
+CONF_ROOM_GATEWAY: Final = "room_gateway"
+CONF_ROOM_CONTROLS: Final = "room_controls"
+CONF_ROOM_SCHEDULES: Final = "room_schedules"
 DEFAULT_SUPPRESS_REDUNDANT_CALLS: Final = False  # Opt-in redundancy suppression
 DEFAULT_RECOVERY_CLOUD_REPLAY: Final = (
     True  # Replay cloud-only features via cloud on recovery

@@ -218,8 +218,9 @@ class WindowController:
         *,
         override: tuple[str, str] | None = None,
     ) -> str:
-        """``open`` if any contact is open, ``closed`` if one is shut, else ``unknown``."""
+        """Open wins. A close requires every assigned contact to confirm it."""
         saw_closed = False
+        unknown = False
         for entity_id in self.zone_window_contacts(zone_id):
             if override is not None and entity_id == override[0]:
                 state_value: str | None = override[1]
@@ -228,10 +229,11 @@ class WindowController:
                 state_value = state.state if state is not None else None
             if state_value in _OPEN_STATES:
                 return _KIND_OPEN
-            if state_value is None or state_value in _IGNORED_STATES:
+            if state_value not in ("off", "closed"):
+                unknown = True
                 continue
             saw_closed = True
-        if saw_closed:
+        if saw_closed and not unknown:
             return _KIND_CLOSED
         return _KIND_UNKNOWN
 
@@ -596,6 +598,10 @@ class WindowController:
             now_open = self.zone_window_is_open(
                 zone_id, override=(entity_id, new_state.state)
             )
+            if not now_open and self._window_kind(
+                zone_id, override=(entity_id, new_state.state)
+            ) != _KIND_CLOSED:
+                continue
             if was_open == now_open:
                 continue
             await self._async_dispatch_transition(zone_id, now_open)
@@ -658,7 +664,7 @@ class WindowController:
                 return
             if not self._window_episode(zone_id):
                 return
-            if self.zone_window_is_open(zone_id):
+            if kind != _KIND_CLOSED:
                 return
             await self._async_resume(zone_id, still_open=False)
 
@@ -809,6 +815,9 @@ class WindowController:
         local = self._uses_local(zone_id)
         epoch = self._bump(zone_id)
         if local:
+            # A previous close may already have handed a resume to LinkedResume.
+            self._coordinator.linked_resume.drop(zone_id)
+            self._coordinator.api_manager.cancel_window_resume(zone_id)
             await self._async_local_off(zone_id)
             if self._epoch.get(zone_id) != epoch:
                 return

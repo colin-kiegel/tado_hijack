@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Any
 
-from ...const import BOOST_MODE_TEMP, POWER_OFF, POWER_ON, TEMP_TOLERANCE
+from homeassistant.util import dt as dt_util
+
+from ...exceptions import TadoBridgeError
 from ...lib.tadox_api import TadoXApi
 from ...lib.tadox_models import auto_adaptation_enabled, fold_written_flow_temp
 from ..executor_base import TadoExecutorBase
@@ -209,55 +211,15 @@ class TadoXExecutor(TadoExecutorBase):
                 context={"serial": serial, "payload": payload},
             )
 
-    def _zone_power_temp(
-        self, data: dict[str, Any] | None
-    ) -> tuple[str | None, float | None]:
-        """Resume is (None, None); overlay is (power, temp)."""
-        if data is None:
-            return None, None
-        temp, power = resolve_overlay_power(data.get("setting"))
-        return power, temp
-
-    def _covered_by_quick_action(
-        self, data: dict[str, Any] | None, action: str
-    ) -> bool:
-        """True if this room is already implied by a house-wide quick action."""
-        power, temp = self._zone_power_temp(data)
-        if action == "resume_all":
-            return data is None
-        if action == "all_off":
-            return data is not None and power == POWER_OFF
-        if action == "boost_all":
-            return (
-                data is not None
-                and power == POWER_ON
-                and temp is not None
-                and abs(float(temp) - BOOST_MODE_TEMP) <= TEMP_TOLERANCE
-            )
-        return False
-
+    @staticmethod
     def _infer_quick_action(
-        self,
         real_zones: dict[int, dict[str, Any] | None],
         all_heating: list[int],
     ) -> str | None:
-        """Use one house-wide call when every heating room wants the same action."""
-        if not all_heating or set(real_zones) != set(all_heating):
-            return None
-        if all(data is None for data in real_zones.values()):
-            return "resume_all"
-        if any(data is None for data in real_zones.values()):
-            return None
-        if all(
-            self._covered_by_quick_action(data, "all_off")
-            for data in real_zones.values()
-        ):
-            return "all_off"
-        if all(
-            self._covered_by_quick_action(data, "boost_all")
-            for data in real_zones.values()
-        ):
-            return "boost_all"
+        """Only identical resumes have proven equivalent house semantics."""
+        if all_heating and set(real_zones) == set(all_heating):
+            if all(payload is None for payload in real_zones.values()):
+                return "resume_all"
         return None
 
     async def _run_quick_action(
@@ -293,8 +255,25 @@ class TadoXExecutor(TadoExecutorBase):
             context={"action": action},
         )
 
+    async def _send_room_control(
+        self, zone_id: int, temp: float | None, power: str, kind: str,
+        duration: int | None, expires: float | None,
+    ) -> None:
+        # Runs inside _safe_execute, after jitter and any earlier room writes.
+        if kind == "TIMER":
+            if expires is None or duration is None:
+                raise ValueError("Missing timer deadline")
+            left = expires - dt_util.utcnow().timestamp()
+            if not 1 <= left <= duration:
+                raise ValueError("Invalid or elapsed timer")
+            duration = int(left)
+        await self.bridge.async_set_manual_control(
+            zone_id, temp, power=power, termination_type=kind, duration_seconds=duration,
+            **({"deadline_utc": expires} if kind == "TIMER" else {}),
+        )
+
     async def _execute_zone_actions(self, merged: dict[str, Any]) -> None:
-        """House-wide bulk when possible; only extra rooms that differ from it."""
+        """Never replace a room overlay by a temperature-equivalent bulk call."""
         zones = merged.get("zones") or {}
         real_zones = {
             zone_id: data
@@ -303,21 +282,18 @@ class TadoXExecutor(TadoExecutorBase):
         }
         rollback_zones = merged.get("rollback_zones", {})
         all_heating = self.coordinator.get_active_zones(include_heating=True)
-        if action := merged.get("quick_action") or self._infer_quick_action(
-            real_zones, all_heating
-        ):
+        explicit = merged.get("quick_action")
+        if explicit and real_zones:
+            covered = explicit == "resume_all" and all(
+                data is None and zone_id in all_heating for zone_id, data in real_zones.items()
+            )
+            if not covered:
+                # A bulk call cannot exclude a room. Refuse an ambiguous batch
+                # before the first heating write rather than sending both.
+                raise TadoBridgeError("Conflicting house and room requests")
+        if action := explicit or self._infer_quick_action(real_zones, all_heating):
             await self._run_quick_action(action, rollback_zones, all_heating)
-            real_zones = {
-                zone_id: data
-                for zone_id, data in real_zones.items()
-                if not self._covered_by_quick_action(data, action)
-            }
-            if real_zones:
-                _LOGGER.info(
-                    "Tado X: %d room(s) differ from '%s', extra manualControl",
-                    len(real_zones),
-                    action,
-                )
+            return
 
         if not real_zones:
             return
@@ -344,21 +320,14 @@ class TadoXExecutor(TadoExecutorBase):
                     or "MANUAL"
                 )
                 if not validate_tadox_termination_type(termination_type)[0]:
-                    _LOGGER.warning(
-                        "Tado X: termination type %s rejected by manualControl, falling back to MANUAL",
-                        termination_type,
-                    )
-                    termination_type = "MANUAL"
+                    raise TadoBridgeError("Unsupported room termination")
                 duration_seconds = termination.get("durationInSeconds")
 
                 await self._safe_execute(
                     f"overlay_{zone_id}",
-                    self.bridge.async_set_manual_control(
-                        zone_id,
-                        temp,
-                        power=power,
-                        termination_type=termination_type,
-                        duration_seconds=duration_seconds,
+                    self._send_room_control(
+                        zone_id, temp, power, termination_type, duration_seconds,
+                        merged.get("timer_deadlines", {}).get(zone_id),
                     ),
                     rollback_fn=self._create_zones_rollback([zone_id], rollback_zones),
                     success_fn=lambda zid=zone_id, pwr=power, t=temp: (
